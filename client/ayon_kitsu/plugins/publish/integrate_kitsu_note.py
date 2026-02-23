@@ -91,27 +91,51 @@ class IntegrateKitsuNote(KitsuPublishContextPlugin):
                     allow_status_change = False
                     break
 
-            if allow_status_change:
-                # Get families
-                families = {
-                    instance.data.get("family")
-                    for instance in context
-                    if instance.data.get("publish")
-                }
+            # Check product type / family requirements (if any)
+            if allow_status_change and family_requirements:
+                # Collect published product types across the whole context.
+                # Prefer `productType` (AYON naming) and fallback to `family`.
+                published_types = set()
+                for inst in context:
+                    if not inst.data.get("publish"):
+                        continue
 
-                # Check if any family requirement is met
+                    pt = inst.data.get("productType") or inst.data.get("family")
+                    if pt:
+                        published_types.add(str(pt).lower())
 
-                for family_requirement in family_requirements:
-                    condition = family_requirement["condition"] == "equal"
+                    # Include secondary families too (important for review instances
+                    # where primary family is often "kitsu" and "review" is in "families")
+                    for fam in (inst.data.get("families") or []):
+                        if fam:
+                            published_types.add(str(fam).lower())
 
-                    for family in families:
-                        match = family_requirement["family"].lower() == family
-                        if match and not condition or condition and not match:
-                            allow_status_change = False
-                            break
+                # Evaluate each requirement row as a membership rule:
+                # - condition == "equal": required type must be present
+                # - condition != "equal": required type must be absent
+                for req in family_requirements:
+                    cond_equal = req.get("condition") == "equal"
+                    required = (
+                        req.get("product_type")
+                        or req.get("family")
+                        or req.get("productType")
+                        or ""
+                    )
+                    required = str(required).strip().lower()
 
-                    if allow_status_change:
+                    if not required:
+                        self.log.warning(
+                            "Invalid family requirement (missing 'product_type'/'family'): %s",
+                            req,
+                        )
+                        continue
+
+                    present = required in published_types
+
+                    if (cond_equal and not present) or ((not cond_equal) and present):
+                        allow_status_change = False
                         break
+
 
             # Set note status
             if self.set_status_note and allow_status_change:
